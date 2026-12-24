@@ -1,0 +1,1622 @@
+---
+title: "テーマ：大阪府製造業における繊維関連産業の相対的地位の低下と内部構造変化　― 地域別比較と従業者規模別分析 ―"
+author: "WANG ZIXUAN"
+output:
+  html_document:
+    toc: yes  
+    toc_float: true
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+options(scipen = 999)
+```
+
+# 必要パッケージの読み込み
+
+本レポートでは，下記のパッケージを用いる。
+
+- tidyverse：データ前処理，整形，可視化を統一的に行うための基本パッケージ群。
+- readxl：Excel形式の原データ（.xls / .xlsx）をRに読み込むために用いる。
+- janitor：変数名やデータ構造を整理し，前処理を簡潔に行うために用いる。
+- writexl：作成した集計表や主表をExcel形式で出力するために用いる。
+- dplyr：データの抽出，結合，集計を行うために用いる。
+- tidyr：データの縦横変換や欠損を含む整形処理を行うために用いる。
+- scales：比率や百分率などの軸ラベルを見やすく整形するために用いる。
+- ggplot2：折れ線図，棒グラフ，heatmapなどの可視化を行うために用いる。
+- stringr：ファイル名やラベル文字列の抽出・判定・整形を行うために用いる。
+- stringi：全角・半角の統一や文字列正規化など，より安定した文字処理のために用いる。
+- modelsummary：回帰分析結果を表形式で整理し，比較しやすい形で出力するために用いる。
+
+```{r load package, message = FALSE, warning = FALSE, echo = TRUE}
+library(tidyverse)
+library(readxl)
+library(janitor)
+library(writexl)
+library(dplyr)
+library(tidyr)
+library(scales)
+library(ggplot2)
+library(stringr)
+library(stringi)
+library(modelsummary)
+```
+
+# 第一部：2002–2020 年における大阪府繊維産業就業状況の地域別記述統計分析
+
+## 1.1 データ前処理
+
+### 1.1.1 データセットの読み込み
+
+- 使用データ：大阪府公表「大阪の工業／工業地域別統計表（産業中分類別）」
+- [データ出所（令和元年を例とする）](https://www.pref.osaka.lg.jp/o040090/toukei/kogyo/index.html)
+- [対象年次]2002–2020年。ただし，2011年，2015年，2016年については公式統計が公表されていない。
+- [データセットの概要]従業者4人以上の事業所又は従業者30人以上の事業所の府内5地域ごとの産業中分類別及び従業者11階層別集計。
+
+```{r region file path, message = FALSE, warning = FALSE, echo = TRUE}
+# 作業フォルダを環境に合わせて設定する
+# 例：setwd("C:/Users/xxx/Documents/final_dm260003")
+setwd("C:/Users/Skyla/Documents/final_dm260003")
+# 地域別統計表が保存されているフォルダを読み込む
+data_dir <- "data/region_tables"
+
+# すべての地域別統計表ファイルを列挙する
+file_paths <- list.files(
+  path = data_dir,
+  pattern = "\\.xls[x]?$",
+  full.names = TRUE
+)
+
+file_paths
+```
+
+各地域別統計表のファイル名の末尾 4 桁を抽出し，当該データセットの対象年を識別する。
+
+```{r extract year, message = FALSE, warning = FALSE, echo = TRUE}
+extract_year <- function(path) {
+  file_name <- basename(path)
+  
+  # region_ の後ろにある 4 桁の年を抽出する
+  year_str <- stringr::str_match(file_name, "region_(\\d{4})")[, 2]
+  
+  if (is.na(year_str)) {
+    stop(paste("ファイル名の中に年が見つからない：", file_name))
+  }
+  
+  as.integer(year_str)
+}
+extract_year("4000_region_2007.xlsx")
+extract_year("4000_region_2014.xlsx")
+extract_year("4000_region_2020.xlsx")
+```
+
+### 1.1.2 単一年を例としたデータ整理
+
+2007年を境に，大阪府における繊維産業データの統計様式は変化している。
+
+そのため，本研究では抽出・清掃の対象を統一的に**「繊維関連産業」**と定義する。 2007年以前に抽出する行：繊維工業（衣服，その他の繊維製品を除く）＋ 衣服・その他の繊維製品製造業。 2007年以降に抽出する行：繊維工業。
+
+抽出する統計列： 本研究では，基礎的な観察の出発点として，事業所数，従業者数（正社員等を中心とする就業者数），製造品出荷額等の総額を主要変数として用いる。
+
+```{r extract year example, message = FALSE, warning = FALSE, echo = TRUE}
+read_region_sheet <- function(path, sheet_name) {
+  # 第 1 列の code と第 2 列の産業分類名を用いて，単一年の地域別統計表を読み込む
+  raw <- read_excel(
+    path = path,
+    sheet = sheet_name,
+    col_names = FALSE
+  ) %>%
+    rename(
+      code = ...1,
+      label = ...2
+    ) %>%
+    mutate(
+      code  = as.character(code),
+      label = as.character(label)
+    )
+  
+  # 年を抽出する
+  year_val <- extract_year(path)
+  
+  # 地域総数行を抽出する
+  total_row <- raw %>%
+    filter(!is.na(label)) %>%
+    filter(str_detect(label, "地域総数")) %>%
+    slice(1)
+  
+  if (nrow(total_row) == 0) {
+    stop(paste0("地域総数行が見つかりません: ", basename(path), " / ", sheet_name))
+  }
+  
+  # 「繊維関連産業」を統一定義する
+  # 2007 年以降：繊維工業
+  # 2007 年以前：繊維工業（衣服，その他の繊維製品を除く）＋衣服・その他の繊維製品製造業
+  
+  if (year_val > 2007) {
+    textile_rows <- raw %>%
+      filter(!is.na(label)) %>%
+      filter(label == "繊維工業")
+    
+    if (nrow(textile_rows) == 0) {
+      stop(paste0("2007年以降の繊維工業行が見つかりません: ", basename(path), " / ", sheet_name))
+    }
+    
+  } else {
+    textile_rows <- raw %>%
+      filter(!is.na(label)) %>%
+      filter(
+        label %in% c(
+          "繊維工業（衣服，その他の繊維製品を除く）",
+          "衣服・その他の繊維製品製造業"
+        )
+      )
+    
+    if (nrow(textile_rows) < 2) {
+      stop(paste0("2007年以前の繊維関連2行が揃っていません: ", basename(path), " / ", sheet_name))
+    }
+  }
+  
+  # 繊維関連産業の値を合計
+  textile_establishments <- sum(as.numeric(textile_rows$...3), na.rm = TRUE)
+  textile_employment     <- sum(as.numeric(textile_rows$...4), na.rm = TRUE)
+  textile_shipments      <- sum(as.numeric(textile_rows$...18), na.rm = TRUE)
+  
+  # 地域総数
+  total_establishments <- as.numeric(total_row$...3)
+  total_employment     <- as.numeric(total_row$...4)
+  total_shipments      <- as.numeric(total_row$...18)
+  
+  # 出力
+  tibble(
+    year   = year_val,
+    region = sheet_name,
+    
+    textile_establishments = textile_establishments,
+    textile_employment     = textile_employment,
+    textile_shipments      = textile_shipments,
+    
+    total_establishments   = total_establishments,
+    total_employment       = total_employment,
+    total_shipments        = total_shipments
+  )
+}
+```
+
+抽出後，ある特定の年（ここでは2007年）を用いてテストを行い，正しく抽出できることを確認してから全年次の整理に進む。
+
+```{r extract year test, message = FALSE, warning = FALSE, echo = TRUE}
+# テスト年 2007 年を読み込む
+raw_test <- read_excel(
+  path = "data/region_tables/4000_region_2007.xlsx",
+  sheet = "泉州地域",
+  col_names = FALSE
+)
+
+test_sheet <- raw_test %>%
+  dplyr::rename(
+    code = ...1,
+    label = ...2
+  ) %>%
+  dplyr::mutate(
+    code  = as.character(code),
+    label = as.character(label)
+  )
+
+# 現在のテスト年
+year_val <- 2007
+
+# 地域総数
+total_row <- test_sheet %>%
+  filter(!is.na(label)) %>%
+  filter(str_detect(label, "地域総数")) %>%
+  slice(1)
+
+total_row %>%
+  select(code, label, ...3, ...4, ...18)
+
+# 年ごとに統一的に「繊維関連産業」を検索する
+if (year_val > 2007) {
+  textile_rows <- test_sheet %>%
+    filter(!is.na(label)) %>%
+    filter(label == "繊維工業")
+} else {
+  textile_rows <- test_sheet %>%
+    filter(!is.na(label)) %>%
+    filter(
+      label %in% c(
+        "繊維工業（衣服，その他の繊維製品を除く）",
+        "衣服・その他の繊維製品製造業"
+      )
+    )
+}
+
+# マッチした行を確認する
+textile_rows %>%
+  select(code, label, ...3, ...4, ...18)
+
+# 加総値を確認する
+textile_rows %>%
+  summarise(
+    textile_establishments = sum(as.numeric(...3), na.rm = TRUE),
+    textile_employment     = sum(as.numeric(...4), na.rm = TRUE),
+    textile_shipments      = sum(as.numeric(...18), na.rm = TRUE)
+  )
+```
+
+2002–2020年のすべての年について，繊維関連産業データを抽出する。
+
+```{r extract year total, message = FALSE, warning = FALSE, echo = TRUE}
+read_region_file <- function(path) {
+  # すべての地域別統計表を読み込む
+  sheet_names <- excel_sheets(path)
+  
+  result <- purrr::map_dfr(
+    .x = sheet_names,
+    .f = ~ read_region_sheet(path = path, sheet_name = .x)
+  )
+  
+  # 地域の順序を統一する
+  result <- result %>%
+    mutate(
+      region = factor(
+        region,
+        levels = c("大阪市地域", "北大阪地域", "東大阪地域", "南河内地域", "泉州地域")
+      )
+    ) %>%
+    arrange(region)
+  
+  return(result)
+}
+
+# 再び 2007 年を例としてテストする
+region_2007 <- read_region_file("data/region_tables/4000_region_2007.xlsx")
+
+region_2007
+
+nrow(region_2007)
+region_2007 %>% select(region)
+region_2007 %>% count(region)
+```
+
+### 1.1.3 主表 A：master_region_textile の作成
+
+次の 3 つの新しい変数を構築する。
+
+textile_share_est　＝ 繊維産業事業所数 ÷ 総事業所数. textile_share_emp = 繊維産業従業者数 ÷ 総従業者数. textile_share_ship = 繊維産業製造品出荷額 ÷ 総製造品出荷額.
+
+この3変数を用いて，主表Aであるmaster_region_textileを作成する。
+
+```{r master region, message = FALSE, warning = FALSE, echo = TRUE}
+# すべての地域別統計表を一括で読み込み，総表を作成する
+master_region <- purrr::map_dfr(
+  .x = file_paths,
+  .f = read_region_file
+) %>%
+  mutate(
+    region = factor(
+      region,
+      levels = c("大阪市地域", "北大阪地域", "東大阪地域", "南河内地域", "泉州地域")
+    )
+  ) %>%
+  arrange(year, region)
+
+master_region <- master_region %>%
+  mutate(
+    textile_share_est  = textile_establishments / total_establishments,
+    textile_share_emp  = textile_employment / total_employment,
+    textile_share_ship = textile_shipments / total_shipments
+  )
+
+master_region <- master_region %>%
+  mutate(
+    textile_share_est  = round(textile_share_est, 4),
+    textile_share_emp  = round(textile_share_emp, 4),
+    textile_share_ship = round(textile_share_ship, 4)
+  )
+```
+
+結合後の地域別総表を出力し，内容を確認する。
+
+```{r master region test, message = FALSE, warning = FALSE, echo = TRUE}
+sort(unique(master_region$year))
+
+master_region %>%
+  count(year)
+
+master_region %>%
+  count(year, region)
+
+master_region %>%
+  summarise(
+    min_share_est  = min(textile_share_est, na.rm = TRUE),
+    max_share_est  = max(textile_share_est, na.rm = TRUE),
+    min_share_emp  = min(textile_share_emp, na.rm = TRUE),
+    max_share_emp  = max(textile_share_emp, na.rm = TRUE),
+    min_share_ship = min(textile_share_ship, na.rm = TRUE),
+    max_share_ship = max(textile_share_ship, na.rm = TRUE)
+  )
+```
+
+master_region_textileをoutputフォルダに出力し，第一部の地域別記述統計分析の主表 A とする。
+
+```{r master region output, message = FALSE, warning = FALSE, echo = TRUE}
+if (!dir.exists("output")) {
+  dir.create("output")
+}
+
+readr::write_csv(master_region, "output/master_region_textile.csv")
+writexl::write_xlsx(master_region, "output/master_region_textile.xlsx")
+```
+
+## 1.2 大阪府 5 地域における繊維関連産業従業者比率の比較（2002 年・2020 年）
+
+起点年 2002年と終点年2020年を例として，まず従業者比率の単純比較を行う。最大の年次幅を用いて，以下の点を大まかに確認することを目的とする。
+
+どの地域で低下が最も大きいか。 どの地域が一貫して高い比率を維持しているか。 地域差が縮小したのか，あるいは拡大したのか。 　- 大阪府5地域における繊維関連産業従業者比率の比較（2002 年・2020 年）：5地域ごとに従業者比率の変化を示す棒グラフおよび折れ線図を作成する。
+
+観察結果：
+
+2002年時点では，繊維関連産業の従業者比率が最も高い地域は泉州地域であり，他の4地域を明確に上回っていた。 2020年になると，5地域すべてで当該比率は低下しており，繊維関連産業が大阪府各地域の製造業内部において全体として相対的に弱化していることが示された。 
+
+その一方で，地域差そのものは消失していない。特に泉州地域は，大きく低下しながらも，2020年時点でも依然として相対的に高い比率を維持しており，繊維関連産業が同地域においてなお高い相対的重要性を持つことを示している。 図からは，初期比率が高い地域ほど，より大きな低下幅を経験しているようにも見えるが，この点については具体的数値を用いた確認が必要である。
+
+```{r region years compare, message = FALSE, warning = FALSE, echo = TRUE}
+plot_compare_2002_2020 <- master_region %>%
+  filter(year %in% c(2002, 2020)) %>%
+  mutate(
+    year = factor(year, levels = c(2002, 2020)),
+    region = factor(
+      region,
+      levels = c("大阪市地域", "北大阪地域", "東大阪地域", "南河内地域", "泉州地域")
+    )
+  )
+
+ggplot(plot_compare_2002_2020,
+       aes(x = region, y = textile_share_emp, fill = year)) +
+  geom_col(position = position_dodge(width = 0.7), width = 0.6) +
+  scale_y_continuous(labels = percent_format(accuracy = 0.1)) +
+  labs(
+    title = "大阪府5地域における繊維関連産業従業者比率の比較（2002年・2020年）",
+    x = "地域",
+    y = "従業者比率",
+    fill = "年"
+  ) +
+  theme_minimal(base_size = 13)
+# save as figures/compare_2002_2020_textile_share_emp.png
+
+ggplot(plot_compare_2002_2020,
+       aes(x = year, y = textile_share_emp, group = region, color = region)) +
+  geom_line(linewidth = 1.2) +
+  geom_point(size = 3) +
+  scale_y_continuous(labels = percent_format(accuracy = 0.1)) +
+  labs(
+    title = "大阪府5地域における繊維関連産業従業者比率の変化（2002年→2020年）",
+    x = "年",
+    y = "従業者比率",
+    color = "地域"
+  ) +
+  theme_minimal(base_size = 13)
+# save as figures/compare_2002_2020_textile_share_emp_point.png
+```
+
+棒グラフおよび折れ線図の結果をより明確に示すため，2002年から2020年までの各地域の従業者比率変化量表を作成し，両年の比較による変化量および相対変化率を算出する。
+
+その結果，2002–2020年の間，大阪府5地域すべてにおいて繊維関連産業の従業者比率は低下しており，各地域の製造業内部における相対的地位が全体として弱化していることが確認された。 とりわけ，泉州地域は2002年時点で最も高い比率を示し，観察期間中の低下幅も最大であった。百分点の変化でみると7.9ポイント低下し，相対変化率では54.4%低下した。 
+
+これに対して，北大阪地域はもともとの比率が低く，低下幅も最小であり，わずか0.2ポイントの低下にとどまった。 それにもかかわらず，2020年時点で泉州地域の比率は依然として他地域を大きく上回っており，繊維関連産業が泉州地域でなお相対的に重要であることが示唆される。
+
+```{r change table sakusei, message = FALSE, warning = FALSE, echo = TRUE}
+change_table_emp <- master_region %>%
+  filter(year %in% c(2002, 2020)) %>%
+  select(year, region, textile_share_emp) %>%
+  pivot_wider(
+    names_from = year,
+    values_from = textile_share_emp
+  ) %>%
+  mutate(
+    change_pp = `2020` - `2002`,                         
+    change_pct = (`2020` - `2002`) / `2002`             
+  ) %>%
+  mutate(
+    `2002` = round(`2002`, 4),
+    `2020` = round(`2020`, 4),
+    change_pp = round(change_pp, 4),
+    change_pct = round(change_pct, 4)
+  ) %>%
+  arrange(region)
+
+change_table_emp
+
+change_table_emp_display <- change_table_emp %>%
+  mutate(
+    `2002年従業者比率` = percent(`2002`, accuracy = 0.1),
+    `2020年従業者比率` = percent(`2020`, accuracy = 0.1),
+    `変化量（百分点）` = sprintf("%.1f", change_pp * 100),
+    `相対変化率` = percent(change_pct, accuracy = 0.1)
+  ) %>%
+  select(
+    region,
+    `2002年従業者比率`,
+    `2020年従業者比率`,
+    `変化量（百分点）`,
+    `相対変化率`
+  )
+
+change_table_emp_display
+```
+
+## 1.3 大阪府5地域における繊維関連産業従業者比率の推移
+
+1.2の観察結果を踏まえ，従業者比率の時間的推移を全期間について確認する必要がある。
+
+そのため，全地域 × 全年次のheatmapを作成し，どの地域が長期的に高い比率を維持しているか，どの地域で低下がより速く進んだか，さらに5地域間の差異が観察期間全体でどのように変化したかを検討する。
+
+ここでも，2002年と2020年の比較から得られた大まかな傾向が維持されるかを確認することを目的とする。
+
+```{r employment heatmap, message = FALSE, warning = FALSE, echo = TRUE}
+plot_heatmap_emp <- master_region %>%
+  mutate(
+    year = factor(year, levels = sort(unique(year))),
+    region = factor(
+      region,
+      levels = c("大阪市地域", "北大阪地域", "東大阪地域", "南河内地域", "泉州地域")
+    )
+  )
+
+ggplot(plot_heatmap_emp, aes(x = year, y = region, fill = textile_share_emp)) +
+  geom_tile(color = "white", linewidth = 0.4) +
+  scale_fill_gradient(
+    low = "#f7fbff",
+    high = "#910000",
+    labels = percent_format(accuracy = 0.1),
+    name = "従業者比率"
+  ) +
+  labs(
+    title = "大阪府5地域における繊維関連産業従業者比率の推移",
+    x = "年",
+    y = "地域"
+  ) +
+  theme_minimal(base_size = 13) +
+  theme(
+    panel.grid = element_blank(),
+    axis.text.x = element_text(angle = 45, hjust = 1)
+  )
+# save as figures/compare_textile_share_emp_region_heatmap.png
+```
+
+観察結果として，長期的に最も濃い色（すなわち従業者比率が最も高い状態）を示したのは泉州地域であった。 heatmap全体の色調は次第に薄くなっており，大阪府における繊維関連産業の従業者比率が全体として低下していることを示している。 後期においても地域差は残っており，従業者比率の全体的弱化と，泉州地域への従業者集中という二つの現象は同時に成立しうることが確認された。
+
+# 第二部: 大阪製造業内部における繊維産業の相対的位置変化に関する記述統計分析
+
+大阪府公表資料によれば，繊維工業，医薬品等の化学工業，金属・機械・電気関連製造業は，大阪を代表する製造業とみなされている。 しかし，第一部の結果から，繊維工業は大阪工業内部で年々衰退傾向にあることが示された。 そこで本レポートでは，繊維関連産業を基準としつつ，化学工業および金属・機械・電気関連製造業を比較対象に設定し，大阪製造業内部における繊維産業の相対的位置変化をさらに検討する。
+
+## 2.1 データ前処理
+
+### 2.1.1 データセットの読み込み
+
+- 使用データ: 大阪府公表「大阪の工業／産業別統計表（事業所数，従業者数，製造品出荷額等，生産額，付加価値額，年間投資総額）」
+- [データ出所（令和元年を例とする）](https://www.pref.osaka.lg.jp/o040090/toukei/kogyo/index.html)
+- [対象年次]2002–2020 年。ただし，2011 年，2015 年，2016 年は未公表。
+- [データセットの概要]従業者4人以上の事業所又は従業者30人以上の事業所の産業中分類から細分類別、並びに産業中分類の従業者11階層別集計。
+
+```{r extract industry comparsion, message = FALSE, warning = FALSE, echo = TRUE}
+industry_dir <- "data/industry_tables"
+
+if (!dir.exists(industry_dir)) {
+  stop("# data/industry_tables が見つからない場合は，プロジェクトのフォルダ構造を確認する")
+}
+
+industry_file_paths <- list.files(
+  path = industry_dir,
+  pattern = "\\.xls[x]?$",
+  full.names = TRUE
+)
+
+industry_file_paths <- industry_file_paths[!grepl("~\\$", basename(industry_file_paths))]
+
+industry_file_paths <- sort(industry_file_paths)
+
+industry_file_paths
+
+extract_year_industry <- function(path) {
+  file_name <- basename(path)
+  
+  year_str <- stringr::str_match(file_name, "huhyo_(\\d{4})")[, 2]
+  
+  if (is.na(year_str)) {
+    year_str <- stringr::str_extract(file_name, "(?<!\\d)\\d{4}(?!\\d)")
+  }
+  
+  if (is.na(year_str)) {
+    stop(paste0("ファイル名の中に年が見つからない：", file_name))
+  }
+  
+  as.integer(year_str)
+}
+
+extract_year_industry("0200_huhyo_2020.xlsx")
+
+normalize_text <- function(x) {
+  x %>%
+    stringi::stri_trans_nfkc() %>%
+    str_replace_all("[[:space:]　]+", "") %>%
+    str_trim()
+}
+```
+
+### 2.1.2 単一年を例としたデータ整理と主表 B：master_industry_compare の作成
+
+本部分では『今後の大阪をけん引する成長産業について』に基づき，繊維工業，化学工業，金属・機械・電気関連製造業を大阪の代表的製造業として選定する。
+
+4 つの比較グループを構成する。
+
+textile_related（繊維関連産業） chemical（化学工業） metal_products（金属製品製造業） machinery_electric_related（機械・電気関連産業：筆者による統合指標）
+
+2007年を境に，大阪府の産業別統計表における集計様式は変化している。したがって，産業別データの行抽出規則を以下のように統一する。
+
+2007年以前に抽出する行：
+
+繊維関連産業：繊維。 化学工業：化学。 金属製品製造業：金属製品。 機械・電気関連産業：一般機械，電気機械，情報通信機械，電子部品，輸送機械，精密機械を合算。
+
+2008–2020年に抽出する行：
+
+繊維関連産業：繊維。 化学工業：化学。 金属製品製造業：金属製品。 機械・電気関連産業：はん用機械，生産用機械，業務用機械，電子部品，電気機械，情報通信機械，輸送用機械を合算。
+
+抽出する統計列： 本部分でも，基礎的観察の出発点として，事業所数，従業者数（正社員等を中心とする就業者数），製造品出荷額等の総額を主要列とする。さらに，大阪府製造業全体を分母として，share_est，share_emp，share_shipの3つの比率変数を作成し，最終的にyear × industry_groupからなる産業比較主表Bを構築する。
+
+```{r extract industry year example, message = FALSE, warning = FALSE, echo = TRUE}
+read_industry_raw <- function(path, sheet_name = NULL) {
+  if (is.null(sheet_name)) {
+    sheet_name <- excel_sheets(path)[1]
+  }
+  
+  read_excel(
+    path = path,
+    sheet = sheet_name,
+    col_names = FALSE
+  ) %>%
+    rename(
+      code = ...2,
+      label = ...3
+    ) %>%
+    mutate(
+      code_raw  = as.character(code),
+      label_raw = as.character(label),
+      code_std  = normalize_text(as.character(code)),
+      label_std = normalize_text(as.character(label))
+    )
+}
+
+get_total_row_industry <- function(raw, path, year_val) {
+  total_row <- raw %>%
+    filter(!is.na(label_raw)) %>%
+    filter(label_std == "総数") %>%
+    slice(1)
+  
+  if (nrow(total_row) == 0) {
+    stop(paste0("総数行が見つからない: ", basename(path), " / year = ", year_val))
+  }
+  
+  total_row
+}
+
+get_industry_group_rows <- function(raw, year_val, industry_group) {
+  
+  # 2007 年以前：旧分類
+  if (year_val <= 2007) {
+    
+    if (industry_group == "textile_related") {
+      # 旧分類では，繊維関連産業を「繊維」と「衣服」に統合する
+      target_labels <- c("繊維", "衣服")
+    }
+    
+    else if (industry_group == "chemical") {
+      target_labels <- c("化学")
+    }
+    
+    else if (industry_group == "metal_products") {
+      target_labels <- c("金属製品")
+    }
+    
+    else if (industry_group == "machinery_electric_related") {
+      target_labels <- c(
+        "一般機械",
+        "電気機械",
+        "情報通信機械",
+        "電子部品",
+        "輸送機械",
+        "精密機械"
+      )
+    }
+    
+    else {
+      stop(paste0("# 未知のindustry_group: ", industry_group))
+    }
+  }
+  
+  # 2008 年以降：新分類
+  else {
+    
+    if (industry_group == "textile_related") {
+      target_labels <- c("繊維")
+    }
+    
+    else if (industry_group == "chemical") {
+      target_labels <- c("化学")
+    }
+    
+    else if (industry_group == "metal_products") {
+      target_labels <- c("金属製品")
+    }
+    
+    else if (industry_group == "machinery_electric_related") {
+      target_labels <- c(
+        "はん用機械",
+        "生産用機械",
+        "業務用機械",
+        "電子部品",
+        "電気機械",
+        "情報通信機械",
+        "輸送用機械"
+      )
+    }
+    
+    else {
+      stop(paste0("未知的 industry_group: ", industry_group))
+    }
+  }
+  
+  target_labels_std <- normalize_text(target_labels)
+  
+  matched <- raw %>%
+    filter(!is.na(label_raw)) %>%
+    filter(label_std %in% target_labels_std)
+  
+  if (nrow(matched) == 0) {
+    stop(paste0(
+      "# 対応する行", industry_group,
+      "が見つからない / year = ", year_val
+    ))
+  }
+  
+  matched
+}
+
+read_industry_file <- function(path) {
+  year_val <- extract_year_industry(path)
+  raw <- read_industry_raw(path)
+  total_row <- get_total_row_industry(raw, path, year_val)
+  
+  group_names <- c(
+    "textile_related",
+    "chemical",
+    "metal_products",
+    "machinery_electric_related"
+  )
+  
+  result <- purrr::map_dfr(group_names, function(g) {
+    rows_g <- get_industry_group_rows(
+      raw = raw,
+      year_val = year_val,
+      industry_group = g
+    )
+    
+    tibble(
+      year = year_val,
+      industry_group = g,
+      establishments = sum(as.numeric(rows_g$...4), na.rm = TRUE),
+      employment     = sum(as.numeric(rows_g$...8), na.rm = TRUE),
+      shipments      = sum(as.numeric(rows_g$...12), na.rm = TRUE),
+      total_establishments = as.numeric(total_row$...4),
+      total_employment     = as.numeric(total_row$...8),
+      total_shipments      = as.numeric(total_row$...12)
+    )
+  })
+  
+  result %>%
+    mutate(
+      share_est  = establishments / total_establishments,
+      share_emp  = employment / total_employment,
+      share_ship = shipments / total_shipments,
+      industry_group = factor(
+        industry_group,
+        levels = c(
+          "textile_related",
+          "chemical",
+          "metal_products",
+          "machinery_electric_related"
+        )
+      )
+    ) %>%
+    arrange(industry_group)
+}
+
+master_industry <- purrr::map_dfr(
+  .x = industry_file_paths,
+  .f = read_industry_file
+) %>%
+  arrange(year, industry_group)
+
+master_industry %>%
+  summarise(
+    min_share_est  = min(share_est, na.rm = TRUE),
+    max_share_est  = max(share_est, na.rm = TRUE),
+    min_share_emp  = min(share_emp, na.rm = TRUE),
+    max_share_emp  = max(share_emp, na.rm = TRUE),
+    min_share_ship = min(share_ship, na.rm = TRUE),
+    max_share_ship = max(share_ship, na.rm = TRUE)
+  )
+```
+
+整理後のmaster_industry_compareをoutputフォルダに出力し，第二部の産業別比較記述統計分析の主表 B とする。
+
+```{r master industry compare output, message = FALSE, warning = FALSE, echo = TRUE}
+if (!dir.exists("output")) {
+  dir.create("output")
+}
+
+write_csv(master_industry, "output/master_industry_compare.csv")
+write_xlsx(master_industry, "output/master_industry_compare.xlsx")
+```
+
+## 2.2 大阪府における代表的製造業の従業者比率の推移
+
+主表Bに基づき，まず繊維産業が大阪の他の支柱産業と比較して明確な相対的後退を示しているかを確認する。 4つの産業グループの従業者比率の推移を折れ線図で可視化し，
+
+```{r industry change trend, message = FALSE, warning = FALSE, echo = TRUE}
+plot_industry <- master_industry %>%
+  mutate(
+    industry_group_jp = factor(
+      industry_group,
+      levels = c(
+        "textile_related",
+        "chemical",
+        "metal_products",
+        "machinery_electric_related"
+      ),
+      labels = c(
+        "繊維関連産業",
+        "化学工業",
+        "金属製品製造業",
+        "機械・電気関連産業"
+      )
+    )
+  )
+
+ggplot(
+  plot_industry,
+  aes(x = year, y = share_emp, color = industry_group_jp)
+) +
+  geom_line(linewidth = 1.1) +
+  geom_point(size = 2) +
+  scale_y_continuous(labels = percent_format(accuracy = 0.1)) +
+  labs(
+    title = "大阪府における代表的製造業の従業者比率の推移",
+    x = "年",
+    y = "従業者比率",
+    color = "産業群"
+  ) +
+  theme_minimal(base_size = 13)
+# save as figures/compare_share_emp.png
+```
+
+さらに heatmapを用いて，どの産業が長期的に高い比率を占めているか，繊維産業の相対的位置がどのように変化したか，また機械・電気関連産業や化学工業がより安定的かどうかを観察する。
+
+```{r industry change trend heatmap, message = FALSE, warning = FALSE, echo = TRUE}
+plot_industry_heat <- master_industry %>%
+  mutate(
+    year = factor(year, levels = sort(unique(year))),
+    industry_group_jp = factor(
+      industry_group,
+      levels = c(
+        "textile_related",
+        "chemical",
+        "metal_products",
+        "machinery_electric_related"
+      ),
+      labels = c(
+        "繊維関連産業",
+        "化学工業",
+        "金属製品製造業",
+        "機械・電気関連産業"
+      )
+    )
+  )
+
+ggplot(plot_industry_heat, aes(x = year, y = industry_group_jp, fill = share_emp)) +
+  geom_tile(color = "white", linewidth = 0.4) +
+  scale_fill_gradient(
+    low = "#f7fbff",
+    high = "#08306b",
+    labels = percent_format(accuracy = 0.1),
+    name = "従業者比率"
+  ) +
+  labs(
+    title = "大阪府における代表的製造業の従業者比率ヒートマップ",
+    x = "年",
+    y = "産業群"
+  ) +
+  theme_minimal(base_size = 13) +
+  theme(
+    panel.grid = element_blank(),
+    axis.text.x = element_text(angle = 45, hjust = 1)
+  )
+# save as figures/compare_share_emp_heatmap.png
+```
+
+全体として，この比較結果は『今後の大阪をけん引する成長産業について』の支柱産業に関する整理を再度裏づけるものである。 これらの代表的製造業の中で，機械・電気関連産業の従業者比率は一貫して最も高く，金属製品製造業も比較的高い水準を維持している。他方，繊維関連産業はより明確な低下傾向を示している。 
+
+繊維産業は大阪における歴史的代表産業の一つではあるが，製造業内部の雇用構造からみると，その相対的位置はすでに機械・電気関連産業よりも明確に低くなっている。
+
+## 2.3 大阪府における代表的製造業の従業者比率の年次比較
+
+年次別棒グラフからも，本レポートで構築した代表的製造業比較の枠組みにおいて，機械・電気関連産業の従業者比率が繊維関連産業を大きく上回り，かつ長期にわたり高位で維持されていることが確認できる。 
+
+ここまでの繊維産業に関する記述統計を総合すると，地域別・産業別の両面において，繊維産業は泉州地域ではなお相対的重要性を有しつつも，全体としては継続的に低下しており，大阪の代表的製造業内部においても機械・電気関連産業の比率の方が高く，繊維産業は相対的に後退していることが示される。
+
+```{r industry change trend histogram, message = FALSE, warning = FALSE, echo = TRUE}
+plot_industry_bar <- master_industry %>%
+  mutate(
+    year = factor(year, levels = sort(unique(year))),
+    industry_group_jp = factor(
+      industry_group,
+      levels = c(
+        "textile_related",
+        "chemical",
+        "metal_products",
+        "machinery_electric_related"
+      ),
+      labels = c(
+        "繊維関連産業",
+        "化学工業",
+        "金属製品製造業",
+        "機械・電気関連産業"
+      )
+    )
+  )
+
+ggplot(
+  plot_industry_bar,
+  aes(x = year, y = share_emp, fill = industry_group_jp)
+) +
+  geom_col(position = position_dodge(width = 0.75), width = 0.65) +
+  scale_y_continuous(labels = percent_format(accuracy = 0.1)) +
+  labs(
+    title = "大阪府における代表的製造業の従業者比率の年次比較",
+    x = "年",
+    y = "従業者比率",
+    fill = "産業群"
+  ) +
+  theme_minimal(base_size = 12) +
+  theme(
+    axis.text.x = element_text(angle = 45, hjust = 1)
+  )
+# save as figures/compare_share_emp_histogram.png
+```
+
+## 2.4 大阪府5地域における繊維関連産業の地域特化度比較
+
+ここまでの繊維産業記述統計分析を踏まえ，筆者の主な疑問は二つである。
+
+主表Aと主表Bの情報を組み合わせることで，ある地域における繊維産業従業者比率の水準をどのように評価できるか。 その水準は，大阪府全体の繊維産業平均水準と比べてどの程度高いか。
+
+そこで本部分では，master_region_textileから地域別繊維産業従業者比率を，master_industry_compareから大阪府全体の繊維産業従業者比率をそれぞれ抽出し，地域特化度を以下のように定義する。
+
+地域特化度　＝　大阪府全体の繊維産業従業者比率　÷　当該地域の繊維産業従業者比率
+
+そのうえで，起点年2002年，中間年2010年，終点年2020年を抽出し，地域別繊維産業従業者比率の変化傾向を概観できる空間レイアウト図を作成する。
+
+```{r textile region blockmap, message = FALSE, warning = FALSE, echo = TRUE}
+# 大阪府全体の繊維産業従業者比率を抽出する
+osaka_textile_share <- master_industry %>%
+  filter(industry_group == "textile_related") %>%
+  select(year, osaka_textile_share_emp = share_emp)
+
+# 5 地域の簡略レイアウトを設定する
+region_layout <- tibble(
+  region = c("北大阪地域", "大阪市地域", "東大阪地域", "南河内地域", "泉州地域"),
+  x = c(2, 1, 3, 3, 2),
+  y = c(3, 2, 2, 1, 0)
+)
+
+# 3 つの年を抽出し，特化度を構築する
+blockmap_panel <- master_region %>%
+  filter(year %in% c(2002, 2012, 2020)) %>%
+  select(year, region, textile_share_emp) %>%
+  left_join(osaka_textile_share, by = "year") %>%
+  mutate(
+    specialization_ratio = textile_share_emp / osaka_textile_share_emp
+  ) %>%
+  left_join(region_layout, by = "region") %>%
+  mutate(
+    year = factor(year, levels = c(2002, 2012, 2020))
+  )
+
+# 作図
+ggplot(blockmap_panel, aes(x = x, y = y, fill = specialization_ratio)) +
+  geom_tile(width = 0.95, height = 0.95, color = "white", linewidth = 0.8) +
+  geom_text(
+    aes(
+      label = paste0(
+        region, "\n",
+        percent(textile_share_emp, accuracy = 0.1), "\n",
+        round(specialization_ratio, 2), "×府平均"
+      )
+    ),
+    size = 3.8
+  ) +
+  scale_fill_gradient2(
+    low = "#d9edf7",
+    mid = "#f7f7f7",
+    high = "#d73027",
+    midpoint = 1,
+    name = "特化度"
+  ) +
+  coord_fixed() +
+  facet_wrap(~ year, nrow = 1) +
+  labs(
+    title = "大阪府5地域における繊維関連産業の地域特化度比較",
+    subtitle = "2002年・2012年・2020年",
+    x = NULL,
+    y = NULL
+  ) +
+  theme_minimal(base_size = 13) +
+  theme(
+    panel.grid = element_blank(),
+    axis.text = element_blank(),
+    axis.ticks = element_blank(),
+    strip.text = element_text(size = 13, face = "bold")
+  )
+# save as figures/compare_share_bloackmap.png
+```
+
+分析結果は，泉州地域が観察期間を通じて繊維関連産業の最も強い特化地域であることを示しており，これは『今後の大阪をけん引する成長産業について』における泉州地域の繊維産業集積に関する記述と整合的である。
+
+同資料は，泉州地域，とりわけ泉大津や忠岡周辺が大阪繊維工業の重要な集積地である一方，その集積規模は縮小していることを指摘している。 また，繊維関連産業が大阪製造業内部で相対的地位を継続的に低下させていることも，改めて確認された。資料が述べるように，繊維工業は大阪の伝統的強みであると同時に，産業構造変化に伴って衰退してきた産業でもある。地域特化度比較はこの点を裏づけている。 
+
+地域レベルでは5地域すべてで繊維関連産業従業者比率が低下しており，産業グループ比較のレベルでは，繊維関連産業は機械・電気関連，金属製品，化学よりも明らかに弱い。
+
+# 第三部：繊維産業が大阪製造業内部で相対的地位を継続的に低下させてきた要因に関する OLS 分析
+
+大阪府の代表的製造業の中で，繊維関連産業の従業者比率が他産業よりも速く低下しているかを検証するため，本レポートでは従業者比率を従属変数とし，年次，産業グループ・ダミー，およびその交互項を投入したOLS回帰（Ordinary Least Squares）を行う。
+
+基準群はtextile_related（繊維産業）とし，交互項係数を通じて，他産業の時間的変化が繊維産業と比べてどの程度異なるかを確認する。
+
+## 3.1 データセット，モデルの考え方，関連パラメータ
+
+ols_industry: master_industry をもとに作成した OLS 分析用データセット。
+
+industry_group: 第二部と同様の4産業グループを分類変数として用い，textile_related（繊維産業）を基準群とする。
+
+従属変数：share_emp． ある産業グループがある年に大阪製造業総従業者に占める比率である。本モデルは，この比率が年次および産業グループによってどのように変化するかを説明する。
+
+説明変数：year_c，industry_group，および両者の交互項。
+
+主モデル：model_industry_emp.
+2002年を基準年として，繊維産業のshare_empが年次とともにどう変化するかをみる。 2002年時点における4産業グループのshare_empの初期差をみる。 各産業グループでshare_empの時間的変化速度が異なるか，すなわち産業別トレンド差をみる。
+
+## 3.2 model_industry_emp の係数解釈
+
+(Interpret):　起点年における繊維産業の基準水準。 year_c: 2002年を起点としたとき，繊維産業のshare_empが1年ごとに平均してどの程度変化するか。 industry_groupchemical:　2002年時点での化学工業のshare_empが，繊維産業に対してどの程度高いか。 industry_groupmetal_products: 2002年時点での金属製品製造業のshare_empが，繊維産業に対してどの程度高いか。 industry_groupmachinery_electric_related: 2002年時点での機械・電気関連産業のshare_empが，繊維産業に対してどの程度高いか。 year_c:industry_groupchemical:　化学工業の従業者比率変化の時間トレンドが，繊維産業に比べてどの程度異なるか。 year_c:industry_groupmetal_products:　金属製品製造業の時間トレンド差。 year_c:industry_groupmachinery_electric_related: 機械・電気関連産業の時間トレンド差。
+
+このモデルにより，観察開始時点における各産業の初期優位性，繊維産業自体の低下状況，他産業の低下速度が繊維産業と比べてどの程度異なるかを同時に説明することができる。
+
+```{r OLS textfile industry, message = FALSE, warning = FALSE, echo = TRUE}
+ols_industry <- master_industry %>%
+  mutate(
+    year_c = year - min(year),  # 最も早い年を基準とする（2002 = 0）
+    industry_group = factor(
+      industry_group,
+      levels = c(
+        "textile_related",
+        "chemical",
+        "metal_products",
+        "machinery_electric_related"
+      )
+    )
+  )
+
+model_industry_emp <- lm(
+  share_emp ~ year_c * industry_group,
+  data = ols_industry
+)
+
+summary(model_industry_emp)
+
+model_industry_est <- lm(
+  share_est ~ year_c * industry_group,
+  data = ols_industry
+)
+
+summary(model_industry_est)
+
+model_industry_ship <- lm(
+  share_ship ~ year_c * industry_group,
+  data = ols_industry
+)
+
+summary(model_industry_ship)
+```
+
+## 3.3 OLS分析結果
+
+OLSの結果，繊維関連産業の従業者比率は大阪製造業内部で時間とともに有意に低下していた。 一方で，化学工業，金属製品製造業，機械・電気関連産業は，2002年時点ですでに繊維産業より高い比率を有しており，さらに時間トレンドも繊維産業より有意に高かった。追加計算により，これらの産業群は観察期間中おおむね安定的，あるいはわずかに上昇していたことが確認された。 
+
+したがって，繊維産業の相対的地位の継続的低下は，すべての代表的製造業が一様に衰退したからではなく，繊維産業自身の低下がより速く，他の代表的製造業が相対的に安定していた結果，製造業内部の構造的重心が他産業側へ移行したためであると解釈できる。
+
+## 3.4 model summary とロバストネス検証（robustness check）
+
+主結論の頑健性を確認するため，従属変数を事業所比率および製造品出荷額等比率に置き換え，同様のOLS回帰を行う。 結果の方向が主モデルと一致し，すなわち繊維関連産業の時間トレンドが依然として有意に負であり，他の代表的製造業と年次との交互項が正であれば，「繊維産業の相対的地位の継続的低下」という結論は相対的に頑健であると判断できる。
+
+```{r OLS industry model summary, message = FALSE, warning = FALSE, echo = TRUE}
+modelsummary(
+  list(
+    "Model 1: share_emp" = model_industry_emp,
+    "Model 2: share_est" = model_industry_est,
+    "Model 3: share_ship" = model_industry_ship
+  ),
+  stars = TRUE,
+  output = "markdown",
+  #output = "output/OLS_results.html"
+  coef_map = c(
+    "(Intercept)" = "切片（繊維関連産業, 2002年）",
+    "year_c" = "年次トレンド（繊維関連産業）",
+    "industry_groupchemical" = "化学工業ダミー",
+    "industry_groupmetal_products" = "金属製品製造業ダミー",
+    "industry_groupmachinery_electric_related" = "機械・電気関連産業ダミー",
+    "year_c:industry_groupchemical" = "年次×化学工業",
+    "year_c:industry_groupmetal_products" = "年次×金属製品製造業",
+    "year_c:industry_groupmachinery_electric_related" = "年次×機械・電気関連産業"
+  )
+)
+```
+
+ロバストネス検証の結果，OLS主モデルの核心的結論は指標を変えても概ね支持された。 
+
+事業所比率を従属変数とした場合，繊維関連産業の時間トレンドは依然として有意に負であり，他の代表的製造業との交互項も正かつ有意であった。これは，繊維産業の相対的後退が，雇用シェアのみならず，企業数シェアの面でも確認できることを意味する。 他方，製造品出荷額等比率を従属変数とした場合にも，繊維関連産業の時間トレンド自体は有意に負であり，経済規模シェアの低下も確認された。 
+
+しかし，就業・事業所指標に比べると，出荷額指標では産業間トレンド差が必ずしも一様に有意ではなく，化学工業は主モデルとはやや異なる方向を示した。このことから，主結論は雇用構造および企業数構成の面では比較的頑健である一方，出荷額ベースではより慎重な解釈が求められる。
+
+# 第四部：従業者規模階層を個体とする繊維産業内部構造変化の固定効果モデル分析
+
+前三部の分析結果を踏まえ，本レポートはさらに繊維産業内部の変化に焦点を当て，それが大阪府の支柱産業体系の中で繊維産業が継続的に衰退してきた背景を考えるためのデータ的手がかりを提示することを目的とする。 
+
+原統計表は従業者規模階層別に分類されているが，小規模階層のデータは本来的に分散的であり，大規模階層はより資本集約的で，また規模階層ごとに自然な単位産出水準も異なる。 固定効果モデル（Fixed Effects Model; FE）は，こうした規模階層に固有で時間不変の差異を吸収できる。 
+
+そこで第四部では，従業者規模階層を個体とする繊維産業内部構造変化の固定効果モデル分析を行い，同一規模階層内部において，時間とともに変化する付加価値や単位産出が，その階層の繊維産業内部シェア変化とどのように関連するかを検討する。
+
+## 4.1 データ前処理
+
+### 4.1.1 データセットの読み込み
+
+- 使用データ：大阪府公表「大阪の工業／産業別統計表（産業細分類）」
+- [データ出所（令和元年を例とする）](https://www.pref.osaka.lg.jp/o040090/toukei/kogyo/index.html)
+- [対象年次]2002–2020年。ただし 2011年，2015年，2016年は未公表。
+- [データセットの概要] （従業者4人以上項目） 事業所数、従業者数、臨時雇用者、現金給与総額、原材料使用額等総額、製造品出荷額等、粗付加価値額 （従業者30人以上項目） 事業所数、原材料使用額等、生産額、付加価値額、年初・年末在庫額、年間投資総額［有形固定資産］、有形固定資産額
+
+2007年を境に，大阪府における繊維産業細分類データの統計様式は変化している。 そのため，本研究では抽出・清掃対象を統一的に**「繊維関連産業」**と定義する。
+
+2007 年以前に用いる細分類表：繊維工業（衣服，その他の繊維製品を除く）＋ 衣服・その他の繊維製品製造業。 
+2007 年以降に用いる表：繊維工業。
+
+対応するファイル保存パス： data/textile_panel_tables:2002-2020年所有産業別統計表（産業細分類） data/textile_panel_tables/textile_old:2002-2006年的繊維工業（衣服，その他の繊維製品を除く）统计表。 data/textile_panel_tables/clothes_old:2002-2006年的衣服・その他の繊維製品製造業统计表。 data/textile_panel_tables/textile_new:2007-2020年的繊維工業统计表。
+
+```{r extract panel, message = FALSE, warning = FALSE, echo = TRUE}
+base_dir <- "data/textile_panel_tables"
+
+dir_textile_old <- file.path(base_dir, "textile_old")
+dir_clothes_old <- file.path(base_dir, "clothes_old")
+dir_textile_new <- file.path(base_dir, "textile_new")
+
+# ファイルを列挙する
+files_textile_old <- list.files(dir_textile_old, pattern = "\\.xls[x]?$", full.names = TRUE)
+files_clothes_old <- list.files(dir_clothes_old, pattern = "\\.xls[x]?$", full.names = TRUE)
+files_textile_new <- list.files(dir_textile_new, pattern = "\\.xls[x]?$", full.names = TRUE)
+
+# Excel の一時ファイルを除外する
+files_textile_old <- files_textile_old[!grepl("^~\\$", basename(files_textile_old))]
+files_clothes_old <- files_clothes_old[!grepl("^~\\$", basename(files_clothes_old))]
+files_textile_new <- files_textile_new[!grepl("^~\\$", basename(files_textile_new))]
+
+extract_year_from_name <- function(path) {
+  file_name <- basename(path)
+  
+  year_all <- stringr::str_extract_all(file_name, "\\d{4}")[[1]]
+  
+  if (length(year_all) == 0) {
+    stop(paste0("# ファイル名中に年が見つからない：", file_name))
+  }
+  
+  as.integer(tail(year_all, 1))
+}
+
+normalize_text <- function(x) {
+  x %>%
+    stringi::stri_trans_nfkc() %>%
+    str_replace_all("[[:space:]　]+", "") %>%
+    str_trim()
+}
+
+parse_stat_num <- function(x) {
+  x <- as.character(x)
+  x <- normalize_text(x)
+  
+  case_when(
+    is.na(x) ~ NA_real_,
+    x %in% c("", "-", "－") ~ 0,
+    x == "X" ~ NA_real_,
+    TRUE ~ readr::parse_number(x, locale = locale(grouping_mark = ","))
+  )
+}
+
+size_code_map <- tibble(
+  size_code = 2:11,
+  size_group = c(
+    "4-9",
+    "10-19",
+    "20-29",
+    "30-49",
+    "50-99",
+    "100-199",
+    "200-299",
+    "300-499",
+    "500-999",
+    "1000+"
+  )
+)
+```
+
+## 4.2 単一年におけるpanelデータの抽出
+
+### 4.2.1 従業者規模階層行と関連統計列の抽出
+
+まず単一の統計表を読み込み，2007年前後の統計表書式の違いに基づいて，以下のように変数を定義する。
+
+code:　表の第 1 列に記載された産業コード。 label:　表の第 2 列に記載された産業名称。 establishments_raw:　事業所数。 employment_raw:　年末従業者数（総数）。 temp_workers_raw:　臨時雇用者数。 cash_wages_raw:　現金給与総額。 shipments_raw:　製造品出荷額等（総額）。 gross_va_raw:　粗付加価値額。
+
+総計コード： 旧繊維表総計コード：11． 旧衣服表総計コード：12． 新繊維表総計コード：11．
+
+抽出列の変更： 2007年以降，粗付加価値額の位置が原表の第24列に変更されている一方，他の変数列は不変である。したがって，旧繊維表，旧衣服表，新繊維表については個別に列抽出処理を行う。
+
+```{r extract panel example partone, message = FALSE, warning = FALSE, echo = TRUE}
+read_textile_component <- function(path) {
+  sheet_name <- excel_sheets(path)[1]
+  
+  raw <- read_excel(
+    path = path,
+    sheet = sheet_name,
+    col_names = FALSE
+  )
+  
+  path_lower <- tolower(path)
+  
+  # 旧表：2002-2007
+  if (grepl("textile_old", path_lower)) {
+    raw <- raw %>%
+      rename(
+        code = ...1,
+        label = ...2,
+        establishments_raw = ...3,
+        employment_raw = ...12,
+        temp_workers_raw = ...14,
+        cash_wages_raw = ...16,
+        shipments_raw = ...18,
+        gross_va_raw = ...23
+      )
+  } 
+  # 旧衣服表
+  else if (grepl("clothes_old", path_lower)) {
+    raw <- raw %>%
+      rename(
+        code = ...1,
+        label = ...2,
+        establishments_raw = ...3,
+        employment_raw = ...12,
+        temp_workers_raw = ...14,
+        cash_wages_raw = ...16,
+        shipments_raw = ...18,
+        gross_va_raw = ...23
+      )
+  }
+  # 新表：2008-2020
+  else if (grepl("textile_new", path_lower)) {
+    raw <- raw %>%
+      rename(
+        code = ...1,
+        label = ...2,
+        establishments_raw = ...3,
+        employment_raw = ...12,
+        temp_workers_raw = ...14,
+        cash_wages_raw = ...16,
+        shipments_raw = ...18,
+        gross_va_raw = ...24
+      )
+  }
+  else {
+    stop("パスからファイル種別を判別できない場合は，フォルダ名を確認する。")
+  }
+  
+  raw %>%
+    mutate(
+      code_chr = as.character(code),
+      label_chr = as.character(label),
+      code_std = normalize_text(code_chr),
+      label_std = normalize_text(label_chr)
+    )
+}
+```
+
+### 4.2.2 規模階層行の抽出
+
+```{r extract panel example sizerows, message = FALSE, warning = FALSE, echo = TRUE}
+extract_size_rows <- function(raw) {
+  raw %>%
+    mutate(code_num = readr::parse_number(code_std)) %>%
+    filter(code_num %in% 2:11) %>%
+    filter(!str_detect(label_std, "繊維工業|衣服|総数")) %>%
+    transmute(
+      size_code = as.integer(code_num),
+      size_label = label_chr,
+      establishments = parse_stat_num(establishments_raw),
+      employment = parse_stat_num(employment_raw),
+      temp_workers = parse_stat_num(temp_workers_raw),
+      cash_wages = parse_stat_num(cash_wages_raw),
+      shipments = parse_stat_num(shipments_raw),
+      gross_value_added = parse_stat_num(gross_va_raw)
+    ) %>%
+    arrange(size_code)
+}
+```
+
+### 4.2.3 総計行の抽出
+
+```{r extract panel example totalrows, message = FALSE, warning = FALSE, echo = TRUE}
+extract_total_row <- function(raw, total_code) {
+  total_row <- raw %>%
+    mutate(code_num = suppressWarnings(as.integer(code_std))) %>%
+    filter(code_num == total_code) %>%
+    slice(1)
+  
+  if (nrow(total_row) == 0) {
+    stop(paste0("# 総計行が見つからない，expected code = ", total_code))
+  }
+  
+  tibble(
+    establishments_total = parse_stat_num(total_row$establishments_raw),
+    employment_total = parse_stat_num(total_row$employment_raw),
+    temp_workers_total = parse_stat_num(total_row$temp_workers_raw),
+    cash_wages_total = parse_stat_num(total_row$cash_wages_raw),
+    shipments_total = parse_stat_num(total_row$shipments_raw),
+    gross_value_added_total = parse_stat_num(total_row$gross_va_raw)
+  )
+}
+```
+
+## 4.3 規模階層panelの構築
+
+### 4.3.1　繊維関連産業（旧分類）の規模階層 panel の構築
+
+```{r extract panel old years, message = FALSE, warning = FALSE, echo = TRUE}
+safe_sum <- function(x) {
+  if (any(is.na(x))) {
+    return(NA_real_)
+  } else {
+    return(sum(x))
+  }
+}
+
+build_old_year_panel <- function(year, path_textile_old, path_clothes_old) {
+  # 2 枚の原表を読み込む
+  raw_textile <- read_textile_component(path_textile_old)
+  raw_clothes <- read_textile_component(path_clothes_old)
+  
+  # 規模階層行を抽出する
+  size_textile <- extract_size_rows(raw_textile)
+  size_clothes <- extract_size_rows(raw_clothes)
+  
+  # 総計行を抽出する
+  total_textile <- extract_total_row(raw_textile, total_code = 11)
+  total_clothes <- extract_total_row(raw_clothes, total_code = 12)
+  
+  # 同一規模階層で対応付ける
+  joined_size <- full_join(
+    size_textile,
+    size_clothes,
+    by = c("size_code", "size_label"),
+    suffix = c("_textile", "_clothes")
+  )
+  
+  # 各規模階層について行単位で加算する
+  size_panel <- joined_size %>%
+    rowwise() %>%
+    mutate(
+      establishments = safe_sum(c(establishments_textile, establishments_clothes)),
+      employment = safe_sum(c(employment_textile, employment_clothes)),
+      temp_workers = safe_sum(c(temp_workers_textile, temp_workers_clothes)),
+      cash_wages = safe_sum(c(cash_wages_textile, cash_wages_clothes)),
+      shipments = safe_sum(c(shipments_textile, shipments_clothes)),
+      gross_value_added = safe_sum(c(gross_value_added_textile, gross_value_added_clothes))
+    ) %>%
+    ungroup() %>%
+    transmute(
+      year = year,
+      size_code,
+      size_label,
+      establishments,
+      employment,
+      temp_workers,
+      cash_wages,
+      shipments,
+      gross_value_added
+    ) %>%
+    arrange(size_code)
+  
+  # 総計行も加算する
+  total_panel <- tibble(
+    year = year,
+    establishments_total = safe_sum(c(total_textile$establishments_total, total_clothes$establishments_total)),
+    employment_total = safe_sum(c(total_textile$employment_total, total_clothes$employment_total)),
+    temp_workers_total = safe_sum(c(total_textile$temp_workers_total, total_clothes$temp_workers_total)),
+    cash_wages_total = safe_sum(c(total_textile$cash_wages_total, total_clothes$cash_wages_total)),
+    shipments_total = safe_sum(c(total_textile$shipments_total, total_clothes$shipments_total)),
+    gross_value_added_total = safe_sum(c(total_textile$gross_value_added_total, total_clothes$gross_value_added_total))
+  )
+  
+  # 規模階層データと総計データを結合する
+  left_join(size_panel, total_panel, by = "year")
+}
+
+old_panel_2007 <- build_old_year_panel(
+  year = 2007,
+  path_textile_old = "data/textile_panel_tables/textile_old/3004_textile_2007.xlsx",
+  path_clothes_old = "data/textile_panel_tables/clothes_old/3005_clothes_2007.xlsx"
+)
+
+old_panel_2007
+
+```
+
+### 4.3.2 繊維関連産業（新分類）の規模階層 panel の構築
+
+```{r extract panel new years, message = FALSE, warning = FALSE, echo = TRUE}
+build_new_year_panel <- function(year, path_textile_new) {
+  # 新分類単表を読み込む
+  raw_textile <- read_textile_component(path_textile_new)
+  
+  # 規模階層行を抽出する
+  size_panel <- extract_size_rows(raw_textile) %>%
+    transmute(
+      year = year,
+      size_code,
+      size_label,
+      establishments,
+      employment,
+      temp_workers,
+      cash_wages,
+      shipments,
+      gross_value_added
+    ) %>%
+    arrange(size_code)
+  
+  # 総計行を抽出する（新表総計コード = 11）
+  total_panel <- extract_total_row(raw_textile, total_code = 11) %>%
+    mutate(year = year) %>%
+    select(
+      year,
+      establishments_total,
+      employment_total,
+      temp_workers_total,
+      cash_wages_total,
+      shipments_total,
+      gross_value_added_total
+    )
+  
+  # 規模階層データと総計データを結合する
+  left_join(size_panel, total_panel, by = "year")
+}
+
+new_panel_2017 <- build_new_year_panel(
+  year = 2017,
+  path_textile_new = "data/textile_panel_tables/textile_new/3004_textile_2017.xlsx"
+)
+
+new_panel_2017
+```
+
+### 4.3.3 年次インデックスの作成とpanelの一括生成
+
+まず年次インデックスを作成し，内容を表示して確認する。
+
+```{r extract panel final merge partone, message = FALSE, warning = FALSE, echo = TRUE}
+index_textile_old <- tibble(
+  year = purrr::map_int(files_textile_old, extract_year_from_name),
+  path_textile_old = files_textile_old
+) %>%
+  arrange(year)
+
+index_clothes_old <- tibble(
+  year = purrr::map_int(files_clothes_old, extract_year_from_name),
+  path_clothes_old = files_clothes_old
+) %>%
+  arrange(year)
+
+index_textile_new <- tibble(
+  year = purrr::map_int(files_textile_new, extract_year_from_name),
+  path_textile_new = files_textile_new
+) %>%
+  arrange(year)
+
+old_years_index <- inner_join(index_textile_old, index_clothes_old, by = "year") %>%
+  arrange(year)
+
+new_years_index <- index_textile_new %>%
+  arrange(year)
+
+old_years_index
+new_years_index
+```
+
+その後，旧分類panelと新分類panelを一括生成し，両者を結合したうえでtextile_size_panelとして保存する。
+
+```{r extract panel final merge parttwo, message = FALSE, warning = FALSE, echo = TRUE}
+panel_old <- purrr::pmap_dfr(
+  old_years_index,
+  function(year, path_textile_old, path_clothes_old) {
+    build_old_year_panel(year, path_textile_old, path_clothes_old)
+  }
+)
+
+panel_new <- purrr::pmap_dfr(
+  new_years_index,
+  function(year, path_textile_new) {
+    build_new_year_panel(year, path_textile_new)
+  }
+)
+
+textile_size_panel <- bind_rows(panel_old, panel_new) %>%
+  arrange(year, size_code)
+
+textile_size_panel <- textile_size_panel %>%
+  mutate(
+    emp_share_within_textile = employment / employment_total,
+    shipments_share_within_textile = shipments / shipments_total,
+    gva_share_within_textile = gross_value_added / gross_value_added_total,
+    
+    value_added_per_worker = gross_value_added / employment,
+    shipments_per_worker = shipments / employment,
+    shipments_per_establishment = shipments / establishments,
+    wages_per_worker = cash_wages / employment
+  )
+
+if (!dir.exists("output")) {
+  dir.create("output")
+}
+
+write_csv(textile_size_panel, "output/textile_size_panel.csv")
+write_xlsx(textile_size_panel, "output/textile_size_panel.xlsx")
+```
+
+## 4.4 規模階層を個体とする固定効果モデル（size-group FE）分析
+
+従属変数 emp_share_within_textile: ある規模階層が繊維関連産業総就業者数に占める比率。
+この変数を用いて，繊維産業内部の構造変化を捉える。
+
+候補説明変数： value_added_per_worker：従業者 1 人当たり付加価値（unit labor value added） shipments_per_worker：従業者 1 人当たり出荷額（unit labor output） shipments_per_establishment：事業所 1 か所当たり出荷額（output per establishment）
+
+### 4.4.1 value_added_per_worker を用いたモデル分析結果
+
+model_fe_base：規模階層の固定差を統制したうえで，雇用シェアに時間トレンドが残るかを確認する基礎モデル。 
+
+model_fe_va：付加価値メカニズムを加え，人当たり粗付加価値が高い規模階層ほど，繊維産業内部でより高い雇用シェアを維持しているかを検討するモデル。
+
+```{r size-group FE value add, message = FALSE, warning = FALSE, echo = TRUE}
+fe_data <- textile_size_panel %>%
+  mutate(
+    year_c = year - min(year),   # 線形時間トレンド（2002 = 0）
+    size_group = factor(size_code)
+  )
+
+fe_data %>%
+  group_by(size_group) %>%
+  summarise(
+    n = n(),
+    na_emp_share = sum(is.na(emp_share_within_textile)),
+    na_va = sum(is.na(value_added_per_worker))
+  )
+
+model_fe_base <- lm(
+  emp_share_within_textile ~ year_c + size_group,
+  data = fe_data
+)
+
+summary(model_fe_base)
+
+model_fe_va <- lm(
+  emp_share_within_textile ~ year_c + value_added_per_worker + size_group,
+  data = fe_data
+)
+
+summary(model_fe_va)
+```
+
+筆者の当初仮説は，人当たり粗付加価値が高いほど，当該規模階層の雇用シェアも高いというものであった。しかし，固定効果分析の結果はこの仮説を支持しなかった。
+
+結果によれば，規模階層の固定差を統制した後でも，繊維産業内部の各規模階層の雇用シェアには緩やかな時間変化がみられた。一方，従業者1人当たり粗付加価値額を投入しても，当該変数は統計的に有意ではなかった。
+
+したがって，繊維産業内部の規模階層別シェアの変化は，少なくとも付加価値創出能力の差のみでは十分に説明できない。言い換えれば，繊維産業内部には確かに構造調整が存在するものの，その調整メカニズムは，単なる粗付加価値水準ではなく，より単位産出規模や事業所経営規模，あるいはその他の未観測要因に近い可能性がある。
+
+このため，本部分ではより適切な説明変数を追加的に検討する必要がある。
+
+### 4.4.2 説明変数の置換：shipments_per_worker と shipments_per_establishment に関する分析結果
+
+基準モデルを維持したまま，shipments_per_workerとshipments_per_establishmentをそれぞれ投入して分析を行う。
+
+規模階層固定差を統制した結果，shipments_per_establishmentの係数は正であり，1%水準で有意であった。 これは，事業所当たり出荷額が高い規模階層ほど，繊維関連産業内部における雇用シェアを相対的に維持しやすいことを示唆している。
+
+これに対し，shipments_per_workerは係数の方向自体は正であったものの，統計的有意性は確認されなかった。このことは，単位労働当たり産出よりも，事業所レベルの産出規模の方が，内部構造変化を説明する上で相対的に重要である可能性を示している。
+
+さらに，shipments_per_establishmentを投入したモデルでは，線形時間トレンドは有意ではなくなった。したがって，繊維産業内部の規模階層別雇用シェア変化は，単純な時間的推移というよりも，事業所レベルの経営規模・産出能力の違いとより強く関係している可能性がある。
+
+```{r size-group FE shipments establishment, message = FALSE, warning = FALSE, echo = TRUE}
+
+#shipments_per_worker
+fe_data %>%
+  summarise(
+    n_total = n(),
+    n_missing = sum(is.na(shipments_per_worker))
+  )
+
+model_fe_ship_worker <- lm(
+  emp_share_within_textile ~ year_c + shipments_per_worker + size_group,
+  data = fe_data
+)
+
+#summary(model_fe_ship_worker)
+
+#shipments_per_establishment
+
+fe_data %>%
+  summarise(
+    n_total = n(),
+    n_missing = sum(is.na(shipments_per_establishment))
+  )
+
+model_fe_ship_est <- lm(
+  emp_share_within_textile ~ year_c + shipments_per_establishment + size_group,
+  data = fe_data
+)
+
+#summary(model_fe_ship_est)
+
+fe_models <- list(
+  "Base" = model_fe_base,
+  "＋付加価値/人" = model_fe_va,
+  "＋出荷額/人" = model_fe_ship_worker,
+  "＋出荷額/事業所" = model_fe_ship_est
+)
+
+modelsummary(
+  fe_models,
+  coef_rename = c(
+    "year_c" = "年次トレンド",
+    "value_added_per_worker" = "従業者一人当たり付加価値額",
+    "shipments_per_worker" = "従業者一人当たり出荷額",
+    "shipments_per_establishment" = "事業所当たり出荷額"
+  ),
+  statistic = "({std.error})",
+  stars = TRUE,
+  gof_map = data.frame(
+    raw = c("nobs", "r.squared", "adj.r.squared"),
+    clean = c("Observations", "R²", "Adjusted R²"),
+    fmt = c(0, 3, 3)
+  ),
+  output = "markdown"
+  #output = "output/fe_results.html"
+)
+```
+
+規模階層固定効果モデルを総合すると，基準モデルにおける時間トレンド係数は0.0005044であり，10%水準で弱く有意であった。これは，繊維産業内部の雇用シェア構造が観察期間中に緩やかに変化していることを意味する。 
+
+さらに，従業者1人当たり粗付加価値額を投入したモデルでは，係数は-0.000005521であり，有意ではなかった（p = 0.672）。 同様に，従業者1人当たり出荷額を投入したモデルでも，係数は正であったものの有意ではなかった（0.00002301, p = 0.172）。 これに対し，事業所当たり出荷額を投入したモデルでは，係数は0.0000006693であり，1% 水準で有意であった（p = 0.001553）。同時に，時間トレンド項は有意でなくなった。 
+
+以上より，繊維産業内部の規模階層別雇用シェア変化は，主として労働生産性や人当たり付加価値によってではなく，事業所レベルの経営規模あるいは産出能力と関係している可能性が高い。
